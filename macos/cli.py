@@ -1221,12 +1221,7 @@ def unlock(
                 explain_piv_pin()
             return
         except ToolError as exc:
-            if (
-                "The USB serial port became unavailable when this command started."
-                not in str(exc)
-            ):
-                raise
-            if time.monotonic() >= deadline:
+            if "USB serial port became unavailable" not in str(exc) or time.monotonic() >= deadline:
                 raise
             time.sleep(0.25)
 
