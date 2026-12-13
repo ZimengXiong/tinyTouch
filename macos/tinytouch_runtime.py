@@ -9,6 +9,7 @@ import random
 import secrets
 import select
 import tempfile
+import termios
 import threading
 import time
 from dataclasses import dataclass
@@ -38,6 +39,18 @@ def read_available(ser) -> bytes:
     without making complete frames wait for it.
     """
     return ser.read(min(256, ser.in_waiting or 1))
+
+
+def claim_serial_port(ser) -> None:
+    """Stop other programs from opening this port while it is held.
+
+    macOS creates serial nodes that every user can open. TIOCEXCL makes later
+    opens by non-root processes fail until this descriptor closes.
+    """
+    try:
+        fcntl.ioctl(ser.fileno(), termios.TIOCEXCL)
+    except (AttributeError, OSError, TypeError, ValueError, termios.error):
+        pass
 
 
 def atomic_write_bytes(path: Path, payload: bytes, *, mode: int = 0o600) -> None:

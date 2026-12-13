@@ -27,6 +27,12 @@ class LedFirmwareTests(unittest.TestCase):
     def test_custom_colors_effects_persistence_and_preview_restoration(self):
         self.run_firmware_case("customization_test.c")
 
+    def test_approval_tokens_throttling_and_reset_only_state(self):
+        self.run_firmware_case("console_auth_test.c")
+
+    def test_claim_survives_until_reset_and_last_finger_is_kept(self):
+        self.run_firmware_case("finger_claim_test.c")
+
     def run_firmware_case(self, filename):
         with tempfile.TemporaryDirectory() as directory:
             build = Path(directory)
@@ -44,6 +50,10 @@ class LedFirmwareTests(unittest.TestCase):
             groups = console[console.index("static bool enrollment_running;"):console.index("static void factory_reset(")]
             settings = console[console.index("static void set_value("):console.index("static void host_add(")]
             (build / "console_under_test.h").write_text(parsing + settings + groups)
+            hex_digits = console[console.index("static bool hex_value("):console.index("static bool decode_hex(")]
+            approval = console[console.index("static bool same_token("):console.index("static bool token_matches(")]
+            reset = console[console.index("static void factory_reset("):console.index("static void piv_create_task(")]
+            (build / "console_auth_under_test.h").write_text(hex_digits + parsing + approval + reset)
             executable = build / "led_test"
             flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if os.environ.get("TINYTOUCH_TEST_SANITIZERS") else []
             subprocess.run([

@@ -18,7 +18,9 @@ description: Compare factory reset, factory reflashing, recovery firmware, and t
 tinytouch factory-reset
 ```
 
-Use this when serial communication and fingerprint approval work. It also removes
+Use this when serial communication and fingerprint approval work. It also works
+without approval on a device that has been set up but has no fingerprints left on
+its sensor, which is the only change that state allows. It also removes
 this device's local HID credentials. It preserves macOS smart-card pairings because
 the CLI cannot match a pairing to the selected device. Inspect and remove a stale
 pairing with the `sc_auth` commands below.

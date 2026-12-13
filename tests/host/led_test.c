@@ -31,6 +31,8 @@ static size_t request_len, response_len;
 static int led_commands, reject_led;
 static unsigned led_colors[8];
 static bool reject_capture, no_match, reject_verify;
+static uint8_t search_confirm;
+static unsigned load_commands;
 static esp_reset_reason_t reset_reason = ESP_RST_POWERON;
 static bool have_manual_stage, stage_manual, fail_manual_save;
 static uint8_t disk_manual_stage, pending_manual_stage;
@@ -175,7 +177,10 @@ int uart_write_bytes(uart_port_t port, const void *data, size_t size) {
   else if (instruction == 0x04) {
     search_commands++;
     automatic_light(no_match ? FP_LED_RED : FP_LED_GREEN);
-    extra = 4; payload[1] = search_slot; payload[3] = no_match ? 0 : 90;
+    extra = 4; confirm = search_confirm;
+    if (!confirm) { payload[1] = search_slot; payload[3] = no_match ? 0 : 90; }
+  } else if (instruction == 0x07) {
+    load_commands++;
   } else if (instruction == 0x0f) {
     extra = 16; payload[5] = sensor_capacity;
   } else if (instruction == 0x1f) {

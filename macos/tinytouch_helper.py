@@ -37,6 +37,7 @@ from tinytouch_runtime import (
     LeaseObserver,
     SerialFrameDecoder,
     atomic_write_json,
+    claim_serial_port,
     diagnostic,
     read_available,
 )
@@ -986,6 +987,7 @@ def open_serial(port: str) -> serial.Serial:
         pass
     try:
         ser.open()
+        claim_serial_port(ser)
         try:
             ser.dtr = True
             ser.rts = False

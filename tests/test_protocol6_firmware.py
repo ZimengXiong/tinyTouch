@@ -121,7 +121,7 @@ class ProtocolSixFirmwareTests(unittest.TestCase):
         self.assertIn("option(TINYTOUCH_DEVELOPMENT_SKIP_FINGERPRINT_AUTH", project)
         self.assertIn("OFF)", project)
         self.assertIn("if(TINYTOUCH_DEVELOPMENT_SKIP_FINGERPRINT_AUTH)", component)
-        self.assertIn("#ifdef TINYTOUCH_DEVELOPMENT_SKIP_FINGERPRINT_AUTH", console)
+        self.assertRegex(console, r"#ifn?def TINYTOUCH_DEVELOPMENT_SKIP_FINGERPRINT_AUTH\n")
 
 
 if __name__ == "__main__":

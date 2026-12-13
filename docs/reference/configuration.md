@@ -190,7 +190,8 @@ within a block can belong to different physical fingers; the CLI reports the
 block as occupied without claiming those prints belong to one person or finger.
 `tinytouch enroll 1` asks before replacing **all** templates in block 1 and leaves
 other blocks untouched. `--replace` explicitly authorizes replacement without
-that prompt. `tinytouch delete 1` removes the entire first block.
+that prompt. `tinytouch delete 1` removes the entire first block. Neither command
+changes the only enrolled finger; enroll another finger first.
 
 First-time setup enrolls finger 1. Rerunning setup preserves existing enrollment,
 including incomplete legacy blocks. An older CLI's individual-template write

@@ -373,6 +373,9 @@ Deletes the **entire** block for finger `1` through `10` after fingerprint appro
 For example, `tinytouch delete 2` deletes templates 5–8, including any legacy print
 in that block. It does not delete other fingers. To delete all state, use
 `factory-reset`.
+The only enrolled finger cannot be deleted or replaced, because keys and registered
+computers must not outlive every fingerprint. Enroll a second finger first, or use
+`factory-reset`.
 On a smaller sensor, deletion also removes legacy prints in a block that has
 too few slots for a new four-view enrollment.
 
@@ -457,6 +460,9 @@ and approve it with an enrolled fingerprint. In **Advanced → Diagnostics**, se
 **Factory reset**.
 The CLI checks the cleared device state before removing the Mac setup. If no
 enrolled finger matches, follow [Recover tinyTouch](/customer/recovery).
+A device that has been set up but whose sensor holds no fingerprints, for example
+after the sensor was replaced, accepts no changes. It reports that a reset is
+required, and `factory-reset` then runs without fingerprint approval.
 
 ## `rom` / `bootloader`
 
