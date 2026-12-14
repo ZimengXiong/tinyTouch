@@ -7,8 +7,13 @@ anchor, and Team ID. It excludes binary hashes and certificate common names.
 ARM64 and x86-64 releases must use the same team and requirement.
 
 An Apple Development or Developer ID Application certificate can provide this
-stable Keychain identity. This project does not notarize the CLI or enable
-hardened runtime. Code signing and notarization are separate steps.
+stable Keychain identity. Certificate-signed builds enable the hardened runtime,
+and the bundled interpreter and extension modules are signed with the same
+identity. macOS then ignores `DYLD_*` variables for the CLI and refuses libraries
+signed by anyone else, so another program cannot load code into the process that
+Keychain trusts. This does not cover the Python files in `_internal`, which are
+data, not signed code: a modified copy of the bundle still runs them under the
+CLI's signature. This project does not notarize the CLI.
 
 Release builds stop if the certificate, private key, or team pin is missing or
 invalid. They never fall back to ad hoc signing. CI builds can use ad hoc signing

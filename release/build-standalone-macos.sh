@@ -52,8 +52,6 @@ bundle="$build_dir/bin/tinytouch"
 executable="$bundle/tinytouch"
 "$venv_python" "$project_dir/release/check-python-runtime.py" "$bundle"
 "$executable" _package_test
-# Keep this CLI certificate-signed without hardened runtime or notarization.
-# Bundled Python libraries retain their PyInstaller signatures.
 zsh "$project_dir/release/sign-macos-cli.sh" "$executable"
 rm -f "$output"
 tar -C "$build_dir/bin" -czf "$output" tinytouch

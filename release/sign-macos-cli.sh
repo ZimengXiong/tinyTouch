@@ -32,7 +32,21 @@ if [[ "${TINYTOUCH_REQUIRE_STABLE_IDENTITY:-0}" == 1 && -z "${TINYTOUCH_SIGNING_
   exit 1
 fi
 
-codesign --force --timestamp=none --identifier com.tinytouch.cli \
+runtime_args=()
+if [[ "$signing_identity" != - ]]; then
+  runtime_args=(--options runtime)
+  libraries="${executable:h}/_internal"
+  if [[ -d "$libraries" ]]; then
+    for library in "$libraries"/**/*(.DN); do
+      if [[ "$(file -b "$library")" == Mach-O* ]]; then
+        codesign --force --timestamp=none --sign "$signing_identity" \
+          "${keychain_args[@]}" "$library"
+      fi
+    done
+  fi
+fi
+
+codesign --force --timestamp=none --identifier com.tinytouch.cli "${runtime_args[@]}" \
   --sign "$signing_identity" "${keychain_args[@]}" "$executable"
 codesign --verify --strict --verbose=2 "$executable"
 if [[ "$signing_identity" != - ]]; then
@@ -47,10 +61,15 @@ if [[ "$signing_identity" != - ]]; then
   fi
   # Pin product and team, not a changing binary hash or certificate name.
   requirement="identifier \"com.tinytouch.cli\" and anchor apple generic and certificate leaf[subject.OU] = \"$team_id\""
-  codesign --force --timestamp=none --identifier com.tinytouch.cli \
+  codesign --force --timestamp=none --identifier com.tinytouch.cli "${runtime_args[@]}" \
     --requirements "=designated => $requirement" \
     --sign "$signing_identity" "${keychain_args[@]}" "$executable"
   codesign --verify --strict -R "=$requirement" "$executable"
+  signature="$(codesign -d --verbose=2 "$executable" 2>&1)"
+  if [[ "$signature" != *flags=*runtime* ]]; then
+    print -u2 'The CLI must be signed with the hardened runtime.'
+    exit 1
+  fi
   if codesign -d -r- "$executable" 2>&1 | grep -q 'designated => cdhash'; then
     print -u2 'The CLI signing requirement must remain stable across builds.'
     exit 1
