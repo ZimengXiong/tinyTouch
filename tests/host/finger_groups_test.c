@@ -116,12 +116,14 @@ int main(void) {
   assert(sensor_templates == keep && !profiles.pending);
   // Physical slot zero belongs to finger 10, even on a smaller sensor.
   assert(!fingerprint_enroll_finger(10, true, prompt, connected));
+  fail_save = true;
+  assert(!fingerprint_delete_finger(10));
+  assert(sensor_templates == keep);
+  fail_save = false;
   assert(fingerprint_delete_finger(10));
   assert(sensor_templates == (UINT64_C(1) << 1));
-  fail_save = true;
-  assert(!fingerprint_delete_finger(1));
-  assert(sensor_templates == (UINT64_C(1) << 1));
-  fail_save = false;
+  assert(!fingerprint_delete_finger(1) && !fingerprint_enroll_finger(1, true, prompt, connected));
+  assert(sensor_templates == (UINT64_C(1) << 1) && !profiles.pending);
   // Empty unsupported blocks remain safe to delete without sending commands
   // for slots beyond the sensor's capacity.
   assert(fingerprint_delete_finger(9));

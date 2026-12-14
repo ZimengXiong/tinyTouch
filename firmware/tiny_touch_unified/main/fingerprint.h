@@ -29,6 +29,7 @@ bool fingerprint_try_poll_match(fingerprint_match_t *match);
 bool fingerprint_authorize_prompted(void (*prompt)(void));
 bool fingerprint_prompted_authorization_active(void);
 int fingerprint_count(void);
+bool fingerprint_claimed(void);
 bool fingerprint_delete_all(void);
 
 typedef struct {
@@ -41,3 +42,4 @@ bool fingerprint_inventory(fingerprint_inventory_t *inventory);
 bool fingerprint_enroll_finger(unsigned finger, bool replace, void (*prompt)(const char *),
                                bool (*connected)(void));
 bool fingerprint_delete_finger(unsigned finger);
+bool fingerprint_is_only_finger(unsigned finger);

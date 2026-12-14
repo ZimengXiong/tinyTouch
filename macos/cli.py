@@ -70,6 +70,7 @@ if str(HELPER_MODULE_DIR) not in sys.path:
     sys.path.insert(0, str(HELPER_MODULE_DIR))
 from tinytouch_runtime import (  # type: ignore  # noqa: E402
     ForegroundLease, LeaseBusyError, LeaseProtocolError, atomic_write_bytes,
+    claim_serial_port,
     atomic_write_json,
 )
 from tinytouch_menu import select_menu, supports_arrows  # type: ignore  # noqa: E402
@@ -80,6 +81,7 @@ _sudo_session_ready = False
 _setup_password: bytearray | None = None
 _helper_suppressed = False
 _active_serial = None
+_auth_token: str | None = None
 
 
 class ToolError(RuntimeError):
@@ -92,6 +94,10 @@ class HelperCredentialAccessError(ToolError):
 
 class HidSetupIncompleteError(ToolError):
     """HID mode needs a usable local password and registered pairing key."""
+
+
+class ResetRequiredError(ToolError):
+    """The device holds keys but no fingerprint; only a factory reset is possible."""
 
 
 class SerialTimeout(ToolError):
@@ -663,6 +669,12 @@ def is_terminal(command: str, line: str) -> bool:
     return len(words) > 1 and verb in grouped and fields[1] == words[1]
 
 
+ONLY_FINGER_MESSAGE = (
+    "This is the only enrolled finger. Enroll another finger first, "
+    "or run 'tinytouch factory-reset' to erase the device."
+)
+
+
 def human_error(line: str, *, touch_prompted: bool = False) -> str:
     """Turn compact device failures into the next useful user action."""
     if line in {"ERR AUTH", "ERR AUTH no_match", "ERR AUTH sensor=offline"}:
@@ -677,6 +689,20 @@ def human_error(line: str, *, touch_prompted: bool = False) -> str:
         if touch_prompted:
             return "Fingerprint authentication timed out. Please try again."
         return "Fingerprint authentication could not start. Please try again."
+    if line == "ERR AUTH reset_required":
+        return (
+            "This tinyTouch still holds keys or registered computers, but its sensor has no "
+            "fingerprints. Run 'tinytouch factory-reset', then set it up again."
+        )
+    if line.startswith("ERR AUTH throttled"):
+        wait = re.search(r"wait=([0-9]+)", line)
+        delay = f"{wait[1]} seconds" if wait else "a few minutes"
+        return (
+            f"Too many fingerprint approvals failed. Wait {delay}, or unplug and reconnect "
+            "tinyTouch. Then try again."
+        )
+    if line == "ERR FINGER last_finger":
+        return ONLY_FINGER_MESSAGE
     if line == "ERR FINGER update_cli":
         return "Update the tinyTouch CLI. Enrollment now uses complete fingerprint blocks instead of individual templates."
     if line == "ERR FINGER inventory_unavailable":
@@ -970,8 +996,55 @@ def command_upgrade_helper(args: argparse.Namespace) -> None:
         command_repair(argparse.Namespace(port=None))
 
 
+def wire_command(command: str) -> str:
+    """Mark a command as coming from the program the device approved.
+
+    Any program on this Mac can write to the serial port. The device serves a
+    protected command only when it carries the token of the approval window.
+    """
+    if _auth_token is None or command.split(" ", 1)[0] == "AUTH":
+        return command
+    return f"@{_auth_token} {command}"
+
+
 def exchange_serial(
     device,
+    command: str,
+    *,
+    timeout: float,
+    **prompts,
+) -> list[str]:
+    """Send a command and return its reply; "AUTH" and "AUTH PIV" open an approval window."""
+    global _auth_token
+    if command in ("AUTH", "AUTH PIV"):
+        token = secrets.token_hex(16)
+        _auth_token = None
+        request = f"AUTH {token}" + (" PIV" if command == "AUTH PIV" else "")
+        lines, touch_prompted = _exchange_lines(device, request, command, timeout=timeout, **prompts)
+        if lines[-1] == "ERR COMMAND":
+            status_lines, _ = _exchange_lines(device, "STATUS", "STATUS", timeout=4)
+            if fields_from(status_lines, "OK STATUS").get("auth_tokens") == "1":
+                raise ToolError("tinyTouch did not accept the approval request. Run the command again.")
+            lines, touch_prompted = _exchange_lines(device, "AUTH", command, timeout=timeout, **prompts)
+        elif lines[-1].startswith("OK "):
+            _auth_token = token
+    else:
+        lines, touch_prompted = _exchange_lines(
+            device, wire_command(command), command, timeout=timeout, **prompts
+        )
+        if _auth_token is not None and lines[-1] == "ERR COMMAND":
+            _auth_token = None
+            lines, touch_prompted = _exchange_lines(device, command, command, timeout=timeout, **prompts)
+    if lines[-1] == "ERR AUTH reset_required":
+        raise ResetRequiredError(human_error(lines[-1]))
+    if lines[-1].startswith("ERR "):
+        raise ToolError(human_error(lines[-1], touch_prompted=touch_prompted))
+    return lines
+
+
+def _exchange_lines(
+    device,
+    request: str,
     command: str,
     *,
     timeout: float,
@@ -980,12 +1053,13 @@ def exchange_serial(
     touch_again_prompt: str | None = None,
     wait_message: str | None = None,
     event_handler=None,
-) -> list[str]:
+) -> tuple[list[str], bool]:
+    """Write one request and read through the reply that ends `command`."""
     lines: list[str] = []
     touch_prompted = False
     # Serial.write has a deadline; the device reply confirms delivery. Avoid
     # flush(), which waits in the macOS driver without a timeout.
-    device.write((command + "\n").encode("ascii"))
+    device.write((request + "\n").encode("ascii"))
     deadline = time.monotonic() + timeout
     frames = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
     animated_wait = bool(wait_message and sys.stdout.isatty())
@@ -1033,9 +1107,7 @@ def exchange_serial(
             print("\r\033[2K", end="", flush=True)
     if not lines or not is_terminal(command, lines[-1]):
         raise SerialTimeout(f"tinyTouch did not acknowledge {command.split()[0]}.")
-    if lines[-1].startswith("ERR "):
-        raise ToolError(human_error(lines[-1], touch_prompted=touch_prompted))
-    return lines
+    return lines, touch_prompted
 
 
 def active_session_port(port: str) -> str:
@@ -1104,6 +1176,7 @@ def foreground_session(port: str):
                 try:
                     port = current_port(port)
                     device = serial.Serial(port, 115200, timeout=0.25, write_timeout=2)
+                    claim_serial_port(device)
                     time.sleep(0.2)
                     device.reset_input_buffer()
                     exchange_serial(device, "PING", timeout=3)
@@ -1206,14 +1279,16 @@ def unlock(
     *,
     explain_pin: bool = False,
     reason: str = "unlock configuration",
+    piv: bool = False,
 ) -> None:
+    """Ask for fingerprint approval; `piv` also permits smart-card key use for pairing."""
     verbose(f"Authorizing: {reason}.")
     deadline = time.monotonic() + 6.0
     while True:
         try:
             serial_command(
                 port,
-                "AUTH",
+                "AUTH PIV" if piv else "AUTH",
                 timeout=15,
                 touch_prompt="Touch the device with a registered finger to unlock configuration.",
             )
@@ -1780,9 +1855,21 @@ def finger_inventory(
     return groups, available
 
 
+def is_only_finger(groups: dict[int, int], finger: int) -> bool:
+    """Whether this finger has stored views and no other finger does."""
+    return groups.get(finger, 0) > 0 and not any(
+        views > 0 for other, views in groups.items() if other != finger
+    )
+
+
 def enroll_finger(port: str, device: dict[str, str], finger: int, replace: bool = False) -> None:
     groups, available = finger_inventory(port, device, required_finger=finger)
     occupied = finger in groups
+    if is_only_finger(groups, finger):
+        raise ToolError(
+            f"Finger {finger} is the only enrolled finger. Enroll another finger first, "
+            "then replace this one."
+        )
     if occupied and not replace:
         say(f'Finger {finger} already has fingerprint enrollment data.')
         say("Replacement removes all existing views for this finger.")
@@ -2213,7 +2300,9 @@ def command_delete(args: argparse.Namespace) -> None:
     with foreground_session(port):
         device = status(port)
         protocol6(device)
-        finger_inventory(port, device)
+        groups, _available = finger_inventory(port, device)
+        if is_only_finger(groups, args.finger):
+            raise ToolError(ONLY_FINGER_MESSAGE)
         unlock(port, reason=f"delete finger {args.finger}")
         serial_command(port, f"FINGER DELETE_GROUP {args.finger}", timeout=25)
         groups, _available = finger_inventory(port, status(port))
@@ -2263,7 +2352,10 @@ def command_factory_reset(args: argparse.Namespace) -> None:
         paired_identities = paired_piv_identities()
         # Visible sc_auth hashes do not identify the selected USB device.
         # Preserve those pairings rather than unpairing another smart card.
-        unlock(port, reason="confirm the factory reset")
+        try:
+            unlock(port, reason="confirm the factory reset")
+        except ResetRequiredError:
+            pass
         serial_command(port, "RESET FACTORY", timeout=15)
         cleared = status(port)
         for key, expected in (("fingerprints", "0"), ("hosts", "0"), ("piv", "unconfigured")):
@@ -2344,7 +2436,7 @@ def stage_ota(port: str, image: bytes, digest: str) -> None:
 
 
 def serial_exchange(device, command: str, *, timeout: float = 8.0) -> list[str]:
-    device.write((command + "\n").encode("ascii"))
+    device.write((wire_command(command) + "\n").encode("ascii"))
     return serial_response(device, command, timeout=timeout)
 
 
@@ -2742,6 +2834,7 @@ def command_pair(
             port,
             explain_pin=True,
             reason="pair PIV with this Mac",
+            piv=True,
         )
     else:
         # Refresh authorized a card that was already visible, without a reset.
@@ -3220,7 +3313,7 @@ def prepare_piv_discovery(port: str, *, refresh: bool = False) -> bool | None:
         visible = device.get("piv_visible") == "yes"
         if visible and not refresh:
             return False
-        unlock(port, reason="make the PIV identity available for pairing")
+        unlock(port, reason="make the PIV identity available for pairing", piv=True)
         response = serial_command(port, "PIV OPEN", timeout=5)
     # Visibility may have expired while AUTH waited for the user's finger.
     # Use the device's decision at OPEN, not the earlier STATUS snapshot.

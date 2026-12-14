@@ -8,7 +8,8 @@
 
 typedef struct {
   uint8_t version;
-  uint8_t reserved[7];
+  uint8_t claimed;
+  uint8_t reserved[6];
   uint64_t pending;
 } finger_profiles_t;
 

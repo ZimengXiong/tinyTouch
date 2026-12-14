@@ -114,6 +114,15 @@ int main(void) {
   authorized_until = INT64_MAX;
   command("DELETE_GROUP 2"); assert(strcmp(last_reply, "OK FINGER") == 0);
   assert(sensor_templates == (expected & ~(UINT64_C(1) << 5)));
+  command("DELETE_GROUP 1"); assert(strcmp(last_reply, "OK FINGER") == 0);
+  assert(sensor_templates == finger_profiles_block(3));
+  const char *last_finger[] = {"DELETE_GROUP 3", "ENROLL_GROUP 3 REPLACE"};
+  for (unsigned i = 0; i < sizeof(last_finger) / sizeof(last_finger[0]); i++) {
+    command(last_finger[i]); assert(strcmp(last_reply, "ERR FINGER last_finger") == 0);
+    assert(sensor_templates == finger_profiles_block(3));
+  }
+  command("CLEAR"); assert(strcmp(last_reply, "ERR FINGER") == 0);
+  assert(sensor_templates == finger_profiles_block(3));
   // Closing and reopening the serial session cannot resume the old enrollment.
   enrollment_running = true;
   assert(enrollment_connected());

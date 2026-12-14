@@ -31,9 +31,9 @@
 #define OTA_WINDOW_US (30LL * 1000000LL)
 #define CDC_WRITE_TIMEOUT_US (2LL * 1000000LL)
 
-static char command[5632];
-static size_t command_length;
-static bool command_overflow;
+static char rx_line[5632];
+static size_t rx_length;
+static bool rx_overflow;
 static char ota_token[33];
 static int64_t authorized_until;
 static int64_t ota_last_activity;
@@ -103,7 +103,13 @@ static bool parse_u32(const char *text, uint32_t maximum, uint32_t *value) {
   return true;
 }
 
-static bool authorized(void) { return esp_timer_get_time() < authorized_until; }
+#define AUTH_TOKEN_LENGTH 32
+static char auth_token[AUTH_TOKEN_LENGTH + 1];
+static bool command_has_token;
+
+static bool authorized(void) {
+  return esp_timer_get_time() < authorized_until && (!auth_token[0] || command_has_token);
+}
 
 static bool require_authorized(void) {
   if (authorized()) return true;
@@ -119,20 +125,73 @@ static void enroll_prompt(const char *state) {
   reply(line);
 }
 
-static void authorize(void) {
-#ifdef TINYTOUCH_DEVELOPMENT_SKIP_FINGERPRINT_AUTH
-  // This symbol exists only in an explicitly opted-in local CMake build.
-  authorized_until = esp_timer_get_time() + AUTH_WINDOW_US;
-  reply("OK AUTH development=unlocked");
-  return;
-#endif
+static bool same_token(const char *left, const char *right) {
+  uint8_t difference = 0;
+  for (size_t i = 0; i < AUTH_TOKEN_LENGTH; i++) difference |= (uint8_t)(left[i] ^ right[i]);
+  return difference == 0;
+}
+
+static char *take_command_token(char *line) {
+  command_has_token = false;
+  if (line[0] != '@') return line;
+  char *rest = strchr(line, ' ');
+  if (!rest) return line;
+  command_has_token = auth_token[0] && rest - line - 1 == AUTH_TOKEN_LENGTH &&
+                      same_token(line + 1, auth_token);
+  return rest + 1;
+}
+
+static void revoke_authorization(void) {
+  authorized_until = 0;
+  wipe(auth_token, sizeof(auth_token));
+}
+
+static unsigned auth_failures;
+static int64_t auth_retry_at;
+
+static int64_t auth_retry_delay_us(unsigned failures) {
+  if (failures < 3) return 0;
+  unsigned doublings = failures - 3;
+  return (doublings > 4 ? 300LL : 15LL << doublings) * 1000000LL;
+}
+
+static void authorize(const char *arguments) {
+  char token[AUTH_TOKEN_LENGTH + 1] = {0};
+  bool piv_presence = true;
+  if (arguments[0]) {
+    const char *option = strchr(arguments, ' ');
+    size_t length = option ? (size_t)(option - arguments) : strlen(arguments);
+    bool valid = length == AUTH_TOKEN_LENGTH && (!option || strcmp(option, " PIV") == 0);
+    for (size_t i = 0; valid && i < length; i++) valid = hex_value(arguments[i]);
+    if (!valid) { reply("ERR AUTH token"); return; }
+    memcpy(token, arguments, AUTH_TOKEN_LENGTH);
+    piv_presence = option != NULL;
+  }
+#ifndef TINYTOUCH_DEVELOPMENT_SKIP_FINGERPRINT_AUTH
+  int64_t wait = auth_retry_at - esp_timer_get_time();
+  if (wait > 0) {
+    char line[48];
+    snprintf(line, sizeof(line), "ERR AUTH throttled wait=%u", (unsigned)((wait + 999999) / 1000000));
+    reply(line);
+    return;
+  }
   int count = fingerprint_count();
   if (count < 0) { reply("ERR AUTH sensor=offline"); return; }
-  bool ok = count == 0 || (count > 0 && fingerprint_authorize_prompted(touch_prompt));
-  if (!ok) { reply("ERR AUTH no_match"); return; }
+  if (count == 0 && fingerprint_claimed()) { reply("ERR AUTH reset_required"); return; }
+  if (count > 0 && !fingerprint_authorize_prompted(touch_prompt)) {
+    auth_retry_at = esp_timer_get_time() + auth_retry_delay_us(++auth_failures);
+    reply("ERR AUTH no_match");
+    return;
+  }
+  const char *granted = count == 0 ? "OK AUTH first_setup=1" : "OK AUTH";
+#else
+  const char *granted = "OK AUTH development=unlocked";
+#endif
+  auth_failures = 0;
   authorized_until = esp_timer_get_time() + AUTH_WINDOW_US;
-  piv_note_configuration_presence();
-  reply(count == 0 ? "OK AUTH first_setup=1" : "OK AUTH");
+  memcpy(auth_token, token, sizeof(auth_token));
+  if (piv_presence) piv_note_configuration_presence();
+  reply(granted);
 }
 
 static bool token_matches(const char *token) {
@@ -154,7 +213,7 @@ static void status(void) {
   bool sensor_is_ready = fingerprint_is_ready();
   snprintf(line, sizeof(line),
            "OK STATUS protocol=6 firmware=%s build=%s mode=%s piv=%s sensor=%s fingerprints=%d "
-           "hosts=%u ota=%s led=%s led_only_auth=1 finger_groups=1 config_values=1 custom_config=1 "
+           "hosts=%u ota=%s led=%s led_only_auth=1 finger_groups=1 config_values=1 custom_config=1 auth_tokens=1 "
            "typing_delay_ms=%u submit_enter=%u touch_cooldown_ms=%u "
            "led_idle_color=%u led_success_color=%u led_failure_color=%u led_idle_end_color=%u "
            "led_idle_effect=%u led_idle_cycles=%u led_feedback_ms=%u piv_auto_type=%u "
@@ -340,13 +399,14 @@ static void fingerprint_command(char *arguments) {
       enrollment_running = false;
       portEXIT_CRITICAL(&enrollment_state_lock);
     }
-    reply(ok ? "OK FINGER ENROLL_GROUP" : "ERR FINGER enrollment_failed");
+    reply(ok ? "OK FINGER ENROLL_GROUP" :
+          replace && fingerprint_is_only_finger(finger) ? "ERR FINGER last_finger" :
+          "ERR FINGER enrollment_failed");
     return;
   } else if (strncmp(arguments, "DELETE_GROUP ", 13) == 0 &&
              parse_u32(arguments + 13, FINGER_PROFILE_COUNT, &finger) && finger) {
     ok = fingerprint_delete_finger(finger);
-  } else if (strcmp(arguments, "CLEAR") == 0) {
-    ok = fingerprint_delete_all() && device_config_set_fingerprint_profile_views(0);
+    if (!ok && fingerprint_is_only_finger(finger)) { reply("ERR FINGER last_finger"); return; }
   } else if (strncmp(arguments, "ENROLL ", 7) == 0 || strncmp(arguments, "DELETE ", 7) == 0) {
     reply("ERR FINGER update_cli");
     return;
@@ -355,13 +415,17 @@ static void fingerprint_command(char *arguments) {
 }
 
 static void factory_reset(void) {
-  if (!require_authorized()) return;
-  bool ok = fingerprint_delete_all() && nvs_flash_erase() == ESP_OK &&
-            nvs_flash_init() == ESP_OK && device_config_factory_reset();
-  if (ok) {
-    piv_reload_keys();
-    authorized_until = 0;
+  int count = fingerprint_count();
+  if (!authorized() && !(count == 0 && fingerprint_claimed())) {
+    reply("ERR LOCKED run=AUTH");
+    return;
   }
+  if (count < 0) { reply("ERR RESET FACTORY"); return; }
+  bool erased = nvs_flash_erase() == ESP_OK && nvs_flash_init() == ESP_OK;
+  bool ok = erased && device_config_factory_reset();
+  if (erased) piv_reload_keys();
+  ok = ok && fingerprint_delete_all();
+  if (ok) revoke_authorization();
   reply(ok ? "OK RESET FACTORY" : "ERR RESET FACTORY");
 }
 
@@ -439,7 +503,7 @@ static void ota_begin(char *arguments) {
                                      parse_u32(size, UINT32_MAX, &image_size) &&
                                      decode_hex(digest, hash, sizeof(hash)) &&
                                      firmware_update_begin(image_size, hash); }
-  if (ok) { memcpy(ota_token, arguments, sizeof(ota_token) - 1); ota_last_activity = esp_timer_get_time(); authorized_until = 0; }
+  if (ok) { memcpy(ota_token, arguments, sizeof(ota_token) - 1); ota_last_activity = esp_timer_get_time(); revoke_authorization(); }
   wipe(hash, sizeof(hash)); reply(ok ? "OK OTA BEGIN next=0" : "ERR OTA BEGIN");
 }
 
@@ -467,12 +531,13 @@ static void ota_commit(const char *token) {
   reply(ok ? "OK OTA STAGED power_cycle=required" : "ERR OTA COMMIT");
 }
 
-static void handle_command(void) {
+static void handle_command(char *command) {
   if (strcmp(command, "PING") == 0) reply("PONG 6");
   else if (strcmp(command, "STATUS") == 0) status();
   else if (strcmp(command, "LOGS") == 0) touch_pin_hid_send_logs();
   else if (strcmp(command, "USB RECONNECT") == 0) usb_reconnect();
-  else if (strcmp(command, "AUTH") == 0) authorize();
+  else if (strcmp(command, "AUTH") == 0) authorize("");
+  else if (strncmp(command, "AUTH ", 5) == 0) authorize(command + 5);
   else if (strncmp(command, "SET MODE ", 9) == 0) set_mode(command + 9);
   else if (strncmp(command, "SET ", 4) == 0) set_value(command + 4);
   else if (strncmp(command, "LED PREVIEW ", 12) == 0) led_preview(command + 12);
@@ -512,20 +577,21 @@ static void console_task(void *arg) {
       for (uint32_t i = 0; i < count; i++) {
         if (buffer[i] == '\r') continue;
         if (buffer[i] == '\n') {
-          command[command_length] = '\0';
-          if (!command_overflow && command_length) {
-            if (strncmp(command, "PW ", 3) == 0 || strncmp(command, "PW2 ", 4) == 0) touch_pin_hid_submit_response(command);
+          rx_line[rx_length] = '\0';
+          if (!rx_overflow && rx_length) {
+            if (strncmp(rx_line, "PW ", 3) == 0 || strncmp(rx_line, "PW2 ", 4) == 0) touch_pin_hid_submit_response(rx_line);
             else {
               usb_ccid_begin_console_command();
-              handle_command();
+              handle_command(take_command_token(rx_line));
+              command_has_token = false;
               // Drain replies before an expired PIV window reconnects CDC.
               vTaskDelay(pdMS_TO_TICKS(20));
               usb_ccid_end_console_command();
             }
-          } else if (command_overflow) reply("ERR LINE");
-          command_length = 0; command_overflow = false;
-        } else if (command_length + 1 < sizeof(command)) command[command_length++] = buffer[i];
-        else command_overflow = true;
+          } else if (rx_overflow) reply("ERR LINE");
+          rx_length = 0; rx_overflow = false;
+        } else if (rx_length + 1 < sizeof(rx_line)) rx_line[rx_length++] = buffer[i];
+        else rx_overflow = true;
       }
     }
     // RX wakes us immediately, including encrypted password responses. The

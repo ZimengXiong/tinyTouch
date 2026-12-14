@@ -43,6 +43,7 @@ static finger_profiles_t profiles;
 static bool profiles_ready;
 static bool (*enrollment_connected)(void);
 static bool cleanup_pending_locked(void);
+static bool save_profiles_locked(const finger_profiles_t *next);
 
 // PS_BlnAmSw is persistent, but becomes effective only after sensor power loss.
 // Keep its migration separate from the user's LED preference and config blob.
@@ -531,6 +532,9 @@ static fingerprint_match_t fingerprint_match_captured(bool quiet) {
     }
     if (ok) return (fingerprint_match_t){.slot = event_slot(slot), .score = score};
     return no_match;
+  } else if (confirm == 0x09) {
+    if (!quiet) show_result(false);
+    return no_match;
   } else if (!quiet) {
     ESP_LOGW(TAG, "search failed confirm=0x%02x len=%u", confirm, (unsigned)search_len);
   }
@@ -766,8 +770,14 @@ int fingerprint_count(void) {
       size_t data_len = sizeof(data);
       bool ok = fp_command(0x1d, NULL, 0, &confirm, data, &data_len, 2000) &&
                 confirm == 0x00 && data_len == sizeof(data);
+      int count = ok ? (((int)data[0] << 8) | data[1]) : -1;
+      if (count > 0 && profiles_ready && !profiles.claimed && !profiles.pending) {
+        finger_profiles_t next = profiles;
+        next.claimed = 1;
+        (void)save_profiles_locked(&next);
+      }
       fp_give();
-      if (ok) return ((int)data[0] << 8) | data[1];
+      if (ok) return count;
     }
     if (attempt < 2) {
       fingerprint_recover();
@@ -919,6 +929,11 @@ static bool cleanup_pending_locked(void) {
   return save_profiles_locked(&next);
 }
 
+static bool only_usable_block(const fingerprint_inventory_t *inventory, uint64_t block) {
+  uint64_t usable = inventory->occupied & ~inventory->profiles.pending;
+  return (usable & block) && !(usable & ~block);
+}
+
 bool fingerprint_enroll_finger(unsigned finger, bool replace, void (*prompt)(const char *),
                                bool (*connected)(void)) {
   if (!finger || finger > FINGER_PROFILE_COUNT || !fp_take(1000)) return false;
@@ -931,6 +946,7 @@ bool fingerprint_enroll_finger(unsigned finger, bool replace, void (*prompt)(con
   uint64_t selected = finger_profiles_block(finger);
   if (!finger_profiles_block_fits(finger, inventory.capacity) ||
       (!replace && (inventory.occupied & selected))) goto done;
+  if (replace && only_usable_block(&inventory, selected)) goto done;
   if (connected && !connected()) goto done;
   finger_profiles_t next = profiles;
   next.pending = selected;
@@ -950,6 +966,7 @@ bool fingerprint_enroll_finger(unsigned finger, bool replace, void (*prompt)(con
   if ((connected && !connected()) || !inventory_locked(&inventory) ||
       (inventory.occupied & selected) != selected) goto rollback;
   next.pending = 0;
+  next.claimed = 1;
   if (!save_profiles_locked(&next)) goto rollback;
   ok = true;
   goto done;
@@ -964,6 +981,22 @@ done:
   return ok;
 }
 
+bool fingerprint_claimed(void) {
+  if (!fp_take(1000)) return true;
+  bool claimed = !profiles_ready || profiles.claimed;
+  fp_give();
+  return claimed;
+}
+
+bool fingerprint_is_only_finger(unsigned finger) {
+  uint64_t block = finger_profiles_block(finger);
+  if (!block || !fp_take(1000)) return false;
+  fingerprint_inventory_t inventory;
+  bool only = inventory_locked(&inventory) && only_usable_block(&inventory, block);
+  fp_give();
+  return only;
+}
+
 bool fingerprint_delete_finger(unsigned finger) {
   if (!finger || finger > FINGER_PROFILE_COUNT || !fp_take(1000)) return false;
   bool ok = false;
@@ -971,7 +1004,8 @@ bool fingerprint_delete_finger(unsigned finger) {
     fingerprint_inventory_t inventory;
     // Legacy prints can occupy part of a block on a smaller sensor. Deletion
     // uses the live index and capacity, so it does not need four writable slots.
-    if (inventory_locked(&inventory)) {
+    if (inventory_locked(&inventory) &&
+        !only_usable_block(&inventory, finger_profiles_block(finger))) {
       finger_profiles_t next = profiles;
       next.pending = finger_profiles_block(finger);
       ok = save_profiles_locked(&next) && cleanup_pending_locked();
