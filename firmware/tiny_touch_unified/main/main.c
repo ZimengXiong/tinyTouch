@@ -14,6 +14,7 @@
 #include "piv.h"
 #include "touch_pin_hid.h"
 #include "usb_ccid.h"
+#include "usb_mafp.h"
 
 #ifdef TINYTOUCH_RECOVERY_BUILD
 static const char RECOVERY_REQUEST[] = "tinyTouch recovery request v1";
@@ -68,10 +69,16 @@ void app_main(void) {
   // is the same probe STATUS performs; doing it at boot avoids requiring a
   // host status command after USB reconnect before the first fingerprint.
   (void)fingerprint_count();
+#ifdef TINYTOUCH_HELLO_BUILD
+  // Windows Hello personality: enumerate as the MicroArray match-on-chip sensor
+  // and bridge EF01 to the ZW101. No PIV/CCID, HID or CDC console in this build.
+  usb_mafp_start();
+#else
   piv_init();
   usb_ccid_start(piv_handle_apdu);
   config_console_start();
   touch_pin_hid_start();
+#endif
   // All persistent state and runtime services initialized successfully. Keep
   // this OTA slot across later power cycles instead of rolling back once.
   (void)esp_ota_mark_app_valid_cancel_rollback();
