@@ -238,6 +238,23 @@ static void fp_give(void) {
   if (fp_mutex) xSemaphoreGive(fp_mutex);
 }
 
+// Transparent EF01 passthrough for the MAFP (Windows Hello) personality. The
+// MicroArray WBDI driver and the ZW101 share the EF01 command set, so most
+// opcodes forward verbatim. Returns the sensor's confirmation code in *confirm
+// and any ACK/data payload in data/data_len. ACK-only responses (match, search,
+// store, delete, counts) rebuild into a single 0x07 packet correctly; opcodes
+// that stream 0x02 data packets (image/template upload) are not yet split back
+// out and must be handled by the caller.
+bool fingerprint_raw_command(uint8_t instruction, const uint8_t *params, size_t param_len,
+                             uint8_t *confirm, uint8_t *data, size_t *data_len,
+                             uint32_t timeout_ms) {
+  if (!confirm) return false;
+  if (!fp_take(2000)) return false;
+  bool ok = fp_command(instruction, params, param_len, confirm, data, data_len, timeout_ms);
+  fp_give();
+  return ok;
+}
+
 static bool configure_manual_lighting(void) {
   led_control_attempted = true;
   led_control_attempt_at = xTaskGetTickCount();
@@ -603,7 +620,7 @@ fingerprint_match_t fingerprint_authorize_poll_match(void) {
   return match;
 }
 
-void fingerprint_init(void) {
+static void init_sensor_transport(void) {
   gpio_config_t io = {
     .pin_bit_mask = 1ULL << FP_INT_PIN,
     .mode = GPIO_MODE_INPUT,
@@ -633,6 +650,10 @@ void fingerprint_init(void) {
                                UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
   fp_mutex = xSemaphoreCreateMutex();
   configASSERT(fp_mutex != NULL);
+}
+
+void fingerprint_init(void) {
+  init_sensor_transport();
   result_led_pending = result_led_visible = false;
   profiles_ready = finger_profiles_load(&profiles);
   led_manual_stage = 0;

@@ -7,6 +7,10 @@
 
 #define USB_VID 0x303a
 #define USB_PID 0x4001
+// MicroArray match-on-chip sensor identity for the Windows Hello personality.
+// MicroArray's Microsoft-signed WBDI driver binds on this VID/PID.
+#define USB_VID_MAFP 0x3274
+#define USB_PID_MAFP 0x8012
 #define USB_BCD 0x0200
 // ESP32-S3 uses full-speed USB: bInterval is in 1 ms frames.
 #define HID_POLL_INTERVAL_MS 1
@@ -22,15 +26,34 @@
 #define EPNUM_CDC_NOTIF 0x83
 #define EPNUM_CDC_OUT 0x04
 #define EPNUM_CDC_IN 0x84
+
+// MAFP (Hello) personality endpoints, matching the libfprint mafpmoc layout:
+// bulk OUT 0x03, bulk IN 0x83, interrupt IN 0x82. These reuse numbers that HID
+// and CDC occupy in PIV mode; in Hello mode those interfaces are absent.
+#define EPNUM_MAFP_OUT 0x03
+#define EPNUM_MAFP_IN 0x83
+#define EPNUM_MAFP_INT 0x82
+#define MAFP_CONFIG_LEN (TUD_CONFIG_DESC_LEN + 9 + 7 + 7 + 7)
+
+#ifdef TINYTOUCH_HELLO_BUILD
+// The HID/CDC/CCID classes are disabled in the Hello build, so their descriptor
+// macros are unavailable. Only the single vendor config is built here.
+#define CONFIG_DESC_BUFSIZE MAFP_CONFIG_LEN
+#else
 #define CCID_DESC_LEN (9 + 54 + 7 + 7)
 #define CONFIG_TOTAL_LEN \
   (TUD_CONFIG_DESC_LEN + CCID_DESC_LEN + TUD_HID_DESC_LEN + TUD_CDC_DESC_LEN)
+#define CONFIG_DESC_BUFSIZE CONFIG_TOTAL_LEN
 
 uint8_t const tiny_touch_hid_report_descriptor[] = {
   TUD_HID_REPORT_DESC_KEYBOARD()
 };
+#endif
 
-const tusb_desc_device_t tiny_touch_device_descriptor = {
+// Mutable: the VID/PID are rewritten while detached when switching to the MAFP
+// (Hello) personality. esp_tinyusb retains the pointer, so only change contents
+// on the USB task while disconnected.
+tusb_desc_device_t tiny_touch_device_descriptor = {
   .bLength = sizeof(tusb_desc_device_t),
   .bDescriptorType = TUSB_DESC_DEVICE,
   .bcdUSB = USB_BCD,
@@ -47,6 +70,7 @@ const tusb_desc_device_t tiny_touch_device_descriptor = {
   .bNumConfigurations = 0x01,
 };
 
+#ifndef TINYTOUCH_HELLO_BUILD
 static const uint8_t piv_configuration[] = {
   TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0, CONFIG_TOTAL_LEN,
                         TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 100),
@@ -58,12 +82,12 @@ static const uint8_t piv_configuration[] = {
   0x00,
   0x07,
   0x02, 0x00, 0x00, 0x00,
-  0x80, 0x25, 0x00, 0x00,
-  0x80, 0x25, 0x00, 0x00,
-  0x00,
-  0x80, 0x25, 0x00, 0x00,
-  0x80, 0x25, 0x00, 0x00,
-  0x00,
+  0xa0, 0x0f, 0x00, 0x00,   // dwDefaultClock: 4000 kHz
+  0xa0, 0x0f, 0x00, 0x00,   // dwMaximumClock: 4000 kHz
+  0x01,                     // bNumClockSupported
+  0x00, 0x2a, 0x00, 0x00,   // dwDataRate: 10752 bps (4 MHz / 372)
+  0x00, 0x40, 0x05, 0x00,   // dwMaxDataRate: 344064 bps
+  0x01,                     // bNumDataRatesSupported
   0xfe, 0x00, 0x00, 0x00,
   0x00, 0x00, 0x00, 0x00,
   0x00, 0x00, 0x00, 0x00,
@@ -96,16 +120,40 @@ static const uint8_t idle_configuration[] = {
   TUD_CDC_DESCRIPTOR(ITF_NUM_CDC, 0, EPNUM_CDC_NOTIF, 8,
       EPNUM_CDC_OUT, EPNUM_CDC_IN, 64),
 };
+#endif  // !TINYTOUCH_HELLO_BUILD
+
+// Single vendor interface (class FF, subclass 01, protocol 01) with the three
+// endpoints the MicroArray driver expects. No CCID/HID/CDC in this personality.
+static const uint8_t mafp_configuration[] = {
+  TUD_CONFIG_DESCRIPTOR(1, 1, 0, MAFP_CONFIG_LEN,
+                        TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 100),
+  9, TUSB_DESC_INTERFACE, 0, 0, 3, TUSB_CLASS_VENDOR_SPECIFIC, 0x01, 0x01, 0,
+  7, TUSB_DESC_ENDPOINT, EPNUM_MAFP_OUT, TUSB_XFER_BULK, 64, 0x00, 0,
+  7, TUSB_DESC_ENDPOINT, EPNUM_MAFP_IN, TUSB_XFER_BULK, 64, 0x00, 0,
+  7, TUSB_DESC_ENDPOINT, EPNUM_MAFP_INT, TUSB_XFER_INTERRUPT, 64, 0x00, 8,
+};
 
 // esp_tinyusb retains this pointer. Replace its contents only while detached,
 // on the USB task, so a descriptor transfer cannot race the change.
-uint8_t tiny_touch_configuration_descriptor[CONFIG_TOTAL_LEN];
+uint8_t tiny_touch_configuration_descriptor[CONFIG_DESC_BUFSIZE];
 
+#ifndef TINYTOUCH_HELLO_BUILD
 void tiny_touch_set_piv_descriptor(bool exposed) {
-  memset(tiny_touch_configuration_descriptor, 0, CONFIG_TOTAL_LEN);
+  memset(tiny_touch_configuration_descriptor, 0, CONFIG_DESC_BUFSIZE);
   memcpy(tiny_touch_configuration_descriptor,
          exposed ? piv_configuration : idle_configuration,
          exposed ? sizeof(piv_configuration) : sizeof(idle_configuration));
+  tiny_touch_device_descriptor.idVendor = USB_VID;
+  tiny_touch_device_descriptor.idProduct = USB_PID;
+}
+#endif
+
+void tiny_touch_use_hello_descriptor(void) {
+  memset(tiny_touch_configuration_descriptor, 0, CONFIG_DESC_BUFSIZE);
+  memcpy(tiny_touch_configuration_descriptor, mafp_configuration,
+         sizeof(mafp_configuration));
+  tiny_touch_device_descriptor.idVendor = USB_VID_MAFP;
+  tiny_touch_device_descriptor.idProduct = USB_PID_MAFP;
 }
 
 static char tiny_touch_serial[20] = "TT-PIV-PROTOTYPE";

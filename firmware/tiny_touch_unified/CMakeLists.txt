@@ -8,6 +8,9 @@ option(TINYTOUCH_DEVELOPMENT_SKIP_FINGERPRINT_AUTH
 option(TINYTOUCH_RECOVERY_BUILD
        "Build one-time firmware that clears the fingerprint sensor and device state"
        OFF)
+option(TINYTOUCH_HELLO_BUILD
+       "Build the Windows Hello (MicroArray MAFP) USB personality instead of PIV/HID"
+       OFF)
 
 set(TINYTOUCH_VERSION_FILE "${CMAKE_CURRENT_LIST_DIR}/../../VERSION")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TINYTOUCH_VERSION_FILE}")
@@ -33,6 +36,13 @@ if(NOT TINYTOUCH_BUILD_ID)
 endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+
+# The Hello personality changes CFG_TUD_* in tusb_config.h, which the TinyUSB
+# component also includes, so the flag must be global and set before project()
+# processes components, to keep those class counts consistent everywhere.
+if(TINYTOUCH_HELLO_BUILD)
+  idf_build_set_property(COMPILE_DEFINITIONS "TINYTOUCH_HELLO_BUILD=1" APPEND)
+endif()
 if(NOT (IDF_VERSION_MAJOR EQUAL 5 AND IDF_VERSION_MINOR EQUAL 3))
   message(FATAL_ERROR
     "tinyTouch requires ESP-IDF 5.3.x; found ${IDF_VERSION}. "

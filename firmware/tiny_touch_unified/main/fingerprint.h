@@ -37,6 +37,12 @@ typedef struct {
   finger_profiles_t profiles;
 } fingerprint_inventory_t;
 
+// Transparent EF01 passthrough used by the MAFP (Windows Hello) USB personality.
+// See the definition in fingerprint.c for the ACK/data payload contract.
+bool fingerprint_raw_command(uint8_t instruction, const uint8_t *params, size_t param_len,
+                             uint8_t *confirm, uint8_t *data, size_t *data_len,
+                             uint32_t timeout_ms);
+
 bool fingerprint_inventory(fingerprint_inventory_t *inventory);
 bool fingerprint_enroll_finger(unsigned finger, bool replace, void (*prompt)(const char *),
                                bool (*connected)(void));
