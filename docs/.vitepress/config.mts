@@ -47,6 +47,7 @@ export default defineConfig({
     ['link', { rel: 'icon', type: 'image/png', href: '/favicon.png' }],
     ['meta', { name: 'theme-color', content: '#ffffff' }],
     ['meta', { name: 'color-scheme', content: 'light dark' }],
+    ['script', { defer: '', src: 'https://analytics.alpacawebservices.com/s.js', 'data-website-id': 'e702b0c1-27a5-45d6-aa42-c8fbad7d4d4f' }],
   ],
   markdown: {
     lineNumbers: false,
