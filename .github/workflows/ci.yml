@@ -140,7 +140,17 @@ jobs:
           python-version: "3.13"
           architecture: ${{ matrix.architecture }}
       - name: Install Fish for completion tests
-        run: brew install fish
+        # Homebrew has no Intel bottles; the official package is universal.
+        env:
+          FISH_VERSION: 4.10.0
+          FISH_SHA256: 079c9d7b691e316472223af0be9cbb3916aea29d8edba3bdb8fda0f9f51fe21b
+        run: |
+          pkg="$RUNNER_TEMP/fish.pkg"
+          curl -fsSL --retry 3 -o "$pkg" \
+            "https://github.com/fish-shell/fish-shell/releases/download/$FISH_VERSION/fish-$FISH_VERSION.pkg"
+          echo "$FISH_SHA256  $pkg" | shasum -a 256 -c -
+          sudo installer -pkg "$pkg" -target /
+          fish --version
       - name: Test CLI and HID protocol
         run: |
           python -m pip install --require-hashes -r macos/requirements-bootstrap.txt
